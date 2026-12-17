@@ -1,4 +1,5 @@
 name: Build Termux release
+# Scheduled runs publish prereleases; manual workflow_dispatch runs publish official releases.
 
 on:
   push:
