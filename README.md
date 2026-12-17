@@ -40,3 +40,4 @@ ANDROID_NDK_HOME=/path/to/android-ndk-r29 \
 构建使用 Android NDK r29、API 24、ARM64。完整补丁说明见 [PATCHES.md](PATCHES.md)。
 
 GitHub Actions 每周一检查 npm 上的 `@deepseek-ai/dsh`。发现新上游版本时会自动应用补丁、交叉编译原生模块、生成离线 npm tarball 并创建一个 **pre-release**（不会自动发布正式版）。只有在 Actions 页面手动运行 `Build Termux release` 时才会发布正式 Release；勾选 `force` 可以为当前上游版本递增 `termux.N`。
+
