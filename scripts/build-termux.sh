@@ -198,6 +198,7 @@ node scripts/patch-node-pty-gyp.mjs "$NODE_PTY/binding.gyp"
 mv "$NODE_PTY/binding.gyp.upstream" "$NODE_PTY/binding.gyp"
 mkdir -p "$NODE_PTY/prebuilds/android-arm64"
 cp "$NODE_PTY/build/Release/pty.node" "$NODE_PTY/prebuilds/android-arm64/pty.node"
+rm -rf "$NODE_PTY/build"
 
 
 node scripts/prepare-package.mjs "$PACKAGE_DIR" "$TERMUX_VERSION"
@@ -212,9 +213,13 @@ file "$SYSTEM_PKG/bin/system.node" | grep -F "ARM aarch64"
 # Pack the prepared directory directly so every dependency in the manifest is
 # present in the tarball.
 (cd "$BUILD_ROOT" && tar --sort=name --mtime='UTC 2020-01-01' --owner=0 --group=0 --numeric-owner \
-  --exclude='*/.bin' --exclude='*/.package-lock.json' \
+  --hard-dereference --exclude='*/.bin' --exclude='*/.package-lock.json' \
   -czf "$OUTPUT_DIR/dsh-termux-${TERMUX_VERSION}.tgz" package)
 tar -tzf "$OUTPUT_DIR/dsh-termux-${TERMUX_VERSION}.tgz" > "$BUILD_ROOT/tarball-files.txt"
+if tar -tvzf "$OUTPUT_DIR/dsh-termux-${TERMUX_VERSION}.tgz" | grep -q ' link to '; then
+  echo "tarball contains hard links, which Android app storage cannot extract" >&2
+  exit 1
+fi
 node - "$PACKAGE_DIR/package.json" "$BUILD_ROOT/tarball-files.txt" <<'NODE'
 const fs = require("node:fs");
 const manifest = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
