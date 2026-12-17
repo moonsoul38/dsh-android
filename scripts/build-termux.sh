@@ -3,13 +3,14 @@ set -euo pipefail
 
 UPSTREAM_VERSION="${UPSTREAM_VERSION:-$(npm view @deepseek-ai/dsh version)}"
 TERMUX_REVISION="${TERMUX_REVISION:-1}"
-NODE_TARGET_VERSION="${NODE_TARGET_VERSION:-24.18.0}"
+NODE_TARGET_VERSION="${NODE_TARGET_VERSION:-24.22.3}"
 ANDROID_API="${ANDROID_API:-24}"
 ANDROID_ABI="${ANDROID_ABI:-arm64-v8a}"
 BUILD_ROOT="${BUILD_ROOT:-$PWD/build}"
 PACKAGE_DIR="$BUILD_ROOT/package"
 OUTPUT_DIR="$PWD/dist"
 TERMUX_VERSION="${UPSTREAM_VERSION}-termux.${TERMUX_REVISION}"
+NARB_COMMIT="${NARB_COMMIT:-a58d3599a2e551d7d706d1ff796c9fd4bbaff63c}"
 
 : "${ANDROID_NDK_HOME:?ANDROID_NDK_HOME must point to an installed Android NDK}"
 
@@ -44,15 +45,21 @@ find_lock_version() {
   printf '%s\n' "${ranges[0]}"
 }
 
-npm install --prefix "$BUILD_ROOT" --ignore-scripts --include=optional --os=android --cpu=arm64
+(cd "$BUILD_ROOT" && npm install --ignore-scripts --include=optional --os=android --cpu=arm64)
+mapfile -t missing_peers < <(node scripts/find-missing-peers.mjs "$BUILD_ROOT")
+if (( ${#missing_peers[@]} > 0 )); then
+  echo "installing missing peer dependencies: ${missing_peers[*]}"
+  (cd "$BUILD_ROOT" && npm install --ignore-scripts --include=optional --os=android --cpu=arm64 "${missing_peers[@]}")
+fi
 ESBUILD_VERSION="$(npm view @esbuild/android-arm64 version)"
 SHARP_VERSION="$(find_lock_version sharp)"
-npm install --prefix "$BUILD_ROOT/tools" --ignore-scripts "node-gyp@12.4.0"
-npm install --prefix "$BUILD_ROOT" --ignore-scripts --no-save --force --os=android --cpu=arm64 \
+mkdir -p "$BUILD_ROOT/tools"
+(cd "$BUILD_ROOT/tools" && npm install --ignore-scripts "node-gyp@12.4.0" "node-addon-api@8.9.0")
+(cd "$BUILD_ROOT" && npm install --ignore-scripts --no-save --force --os=android --cpu=arm64 \
   "esbuild@$ESBUILD_VERSION" \
   "sharp@$SHARP_VERSION" \
   "@esbuild/android-arm64@$ESBUILD_VERSION" \
-  "@img/sharp-wasm32@$SHARP_VERSION"
+  "@img/sharp-wasm32@$SHARP_VERSION")
 node - <<NODE
 const esbuildPlatform = require("$BUILD_ROOT/node_modules/@esbuild/android-arm64/package.json");
 const sharpPlatform = require("$BUILD_ROOT/node_modules/@img/sharp-wasm32/package.json");
@@ -104,6 +111,85 @@ export npm_config_target_arch=arm64
 export npm_config_nodedir="$NODE_HEADERS"
 export GYP_DEFINES="OS=android target_arch=arm64 host_os=linux host_arch=x64 android_ndk_path=$ANDROID_NDK_HOME"
 
+mkdir -p "$BUILD_ROOT/narb-src"
+curl -fsSL "https://github.com/deepseek-ai/dsh-node-addon-require-builtin/archive/${NARB_COMMIT}.tar.gz" \
+  | tar -xz -C "$BUILD_ROOT/narb-src" --strip-components=1
+NARB_SRC="$BUILD_ROOT/narb-src/packages/native/src"
+NARB_OUT="$PACKAGE_DIR/node_modules/node-addon-require-builtin/build/napi/napi-v9-android-arm64"
+mkdir -p "$NARB_OUT"
+NARB_SOURCES=(
+  node_api_addon.cc
+  debug_trace.cc
+  native_types.cc
+  runtime_symbol.cc
+  require_builtin_probe.cc
+  runtime_context/helper.cc
+  runtime_context/platform.cc
+  runtime_context/darwin_arm64.cc
+  runtime_context/darwin_x64.cc
+  runtime_context/linux_arm64.cc
+  runtime_context/linux_x64.cc
+  runtime_context/win32_arm64.cc
+  runtime_context/win32_x64.cc
+  runtime_context/win32_ia32.cc
+  runtime_probe/helper.cc
+  runtime_probe/platform.cc
+  runtime_probe/getter_decoder.cc
+  runtime_probe/posix.cc
+  runtime_probe/win32_common.cc
+  runtime_probe/darwin_arm64.cc
+  runtime_probe/darwin_x64.cc
+  runtime_probe/linux_arm64.cc
+  runtime_probe/linux_x64.cc
+  runtime_probe/win32_arm64.cc
+  runtime_probe/win32_x64.cc
+  runtime_probe/win32_ia32.cc
+  runtime_context/embedder_data.cc
+  runtime_context/runtime_profile.cc
+  runtime_context/runtime_profile_napi.cc
+  runtime_compat_napi.cc
+)
+NARB_SOURCE_PATHS=()
+for source in "${NARB_SOURCES[@]}"; do
+  NARB_SOURCE_PATHS+=("$NARB_SRC/$source")
+done
+"$CXX" \
+  -shared -fPIC -pthread \
+  -std=c++17 -Wall -Wextra -Wno-unused-parameter \
+  -fno-exceptions -fvisibility=hidden \
+  -DNAPI_VERSION=9 -DNARB_BACKEND=1 -DNARB_PRODUCT=1 \
+  -DNAPI_DISABLE_CPP_EXCEPTIONS -DNODE_ADDON_API_DISABLE_CPP_EXCEPTIONS \
+  -DNODE_GYP_MODULE_NAME=require_builtin \
+  -I "$NODE_HEADERS/include/node" \
+  -I "$BUILD_ROOT/tools/node_modules/node-addon-api" \
+  -Wl,--unresolved-symbols=ignore-all \
+  -Wl,-z,max-page-size=16384 \
+  "${NARB_SOURCE_PATHS[@]}" \
+  -o "$NARB_OUT/require_builtin.node"
+
+SYSTEM_ADDON="$PACKAGE_DIR/node_modules/@deepseek-ai/node-addon-system"
+SYSTEM_PKG="$PACKAGE_DIR/node_modules/@deepseek-ai/node-addon-system-android-arm64"
+SYSTEM_VERSION="$(node -p "require('$SYSTEM_ADDON/package.json').version")"
+mkdir -p "$SYSTEM_PKG/bin"
+"$CC" \
+  -shared -fPIC -O2 -std=c11 \
+  -I "$NODE_HEADERS/include/node" \
+  -Wl,--unresolved-symbols=ignore-all \
+  -Wl,-z,max-page-size=16384 \
+  -o "$SYSTEM_PKG/bin/system.node" \
+  "$SYSTEM_ADDON/src/flock.c"
+cat > "$SYSTEM_PKG/package.json" <<JSON
+{
+  "name": "@deepseek-ai/node-addon-system-android-arm64",
+  "version": "$SYSTEM_VERSION",
+  "description": "Android arm64 prebuilt system.node (POSIX flock) for @deepseek-ai/node-addon-system",
+  "type": "commonjs",
+  "main": "bin/system.node",
+  "files": ["bin/system.node"],
+  "license": "BSD-3-Clause"
+}
+JSON
+
 cp "$NODE_PTY/binding.gyp" "$NODE_PTY/binding.gyp.upstream"
 node scripts/patch-node-pty-gyp.mjs "$NODE_PTY/binding.gyp"
 (cd "$NODE_PTY" && node "$BUILD_ROOT/tools/node_modules/node-gyp/bin/node-gyp.js" rebuild \
@@ -118,10 +204,19 @@ node scripts/verify-package.mjs "$PACKAGE_DIR" "$TERMUX_VERSION"
 
 file "$NODE_PTY/prebuilds/android-arm64/pty.node" | grep -F "ARM aarch64"
 file "$KOFFI/build/koffi/android_arm64/koffi.node" | grep -F "ARM aarch64"
+file "$NARB_OUT/require_builtin.node" | grep -F "ARM aarch64"
+file "$SYSTEM_PKG/bin/system.node" | grep -F "ARM aarch64"
 
 (cd "$PACKAGE_DIR" && npm pack --pack-destination "$OUTPUT_DIR")
-tar -tzf "$OUTPUT_DIR/dsh-termux-${TERMUX_VERSION}.tgz" \
-  | grep -Fx "package/node_modules/node-pty/prebuilds/android-arm64/pty.node"
+tar -tzf "$OUTPUT_DIR/dsh-termux-${TERMUX_VERSION}.tgz" > "$BUILD_ROOT/tarball-files.txt"
+for expected in \
+  "package/node_modules/node-pty/prebuilds/android-arm64/pty.node" \
+  "package/node_modules/koffi/build/koffi/android_arm64/koffi.node" \
+  "package/node_modules/node-addon-require-builtin/build/napi/napi-v9-android-arm64/require_builtin.node" \
+  "package/node_modules/@deepseek-ai/node-addon-system-android-arm64/bin/system.node"; do
+  grep -Fx "$expected" "$BUILD_ROOT/tarball-files.txt" >/dev/null \
+    || { echo "missing $expected in tarball" >&2; exit 1; }
+done
 (cd "$OUTPUT_DIR" && sha256sum "dsh-termux-${TERMUX_VERSION}.tgz" > "dsh-termux-${TERMUX_VERSION}.tgz.sha256")
 cp "$OUTPUT_DIR/dsh-termux-${TERMUX_VERSION}.tgz" "$OUTPUT_DIR/dsh-termux.tgz"
 printf '%s\n' "$UPSTREAM_VERSION" > "$OUTPUT_DIR/upstream-version.txt"

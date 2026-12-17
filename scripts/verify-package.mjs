@@ -2,6 +2,7 @@
 
 import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { findMissingPeers } from "./peer-deps.mjs";
 
 const [root, expectedVersion] = process.argv.slice(2);
 if (!root || !expectedVersion) {
@@ -17,11 +18,39 @@ const required = [
   "lib/bin.js",
   "node_modules/node-pty/prebuilds/android-arm64/pty.node",
   "node_modules/koffi/build/koffi/android_arm64/koffi.node",
+  "node_modules/node-addon-require-builtin/build/napi/napi-v9-android-arm64/require_builtin.node",
+  "node_modules/@deepseek-ai/node-addon-system-android-arm64/bin/system.node",
+  "node_modules/@deepseek-ai/node-addon-system-android-arm64/package.json",
   "node_modules/@esbuild/android-arm64/bin/esbuild",
   "node_modules/@img/sharp-wasm32/lib",
 ];
 for (const relativePath of required) {
   await access(join(root, relativePath));
+}
+
+async function assertElfArm64(relativePath) {
+  const data = await readFile(join(root, relativePath));
+  if (
+    data.length < 64 ||
+    data.readUInt32BE(0) !== 0x7f454c46 ||
+    data[4] !== 2 ||
+    data[5] !== 1
+  ) {
+    throw new Error(`${relativePath} is not a 64-bit little-endian ELF file`);
+  }
+  const machine = data.readUInt16LE(18);
+  if (machine !== 183) {
+    throw new Error(`${relativePath} is not an AArch64 ELF file (machine ${machine})`);
+  }
+}
+
+for (const relativePath of [
+  "node_modules/node-pty/prebuilds/android-arm64/pty.node",
+  "node_modules/koffi/build/koffi/android_arm64/koffi.node",
+  "node_modules/node-addon-require-builtin/build/napi/napi-v9-android-arm64/require_builtin.node",
+  "node_modules/@deepseek-ai/node-addon-system-android-arm64/bin/system.node",
+]) {
+  await assertElfArm64(relativePath);
 }
 
 const profileFiles = [];
@@ -38,6 +67,7 @@ const checks = [
   [join("node_modules", "koffi", "lib", "native", "base", "base.cc"), "__ANDROID_API__ < 28"],
   [join("node_modules", "koffi", "src", "koffi", "CMakeLists.txt"), "--unresolved-symbols=ignore-all"],
   [join("node_modules", "@deepseek-ai", "dsh-session-persistence-jsonl", "lib", "index.js"), "process.platform === \"android\""],
+  [join("node_modules", "@deepseek-ai", "node-addon-system", "lib", "flock.js"), "platform !== 'android'"],
 ];
 for (const [relativePath, needle] of checks) {
   const source = await readFile(join(root, relativePath), "utf8");
@@ -45,6 +75,11 @@ for (const [relativePath, needle] of checks) {
 }
 if (profileSource.includes("watchUserPatches(ctx") && !profileSource.includes("process.execArgv.includes(\"--expose-internals\")")) {
   throw new Error(`missing HMR startup guard in lib/${profileFiles[0]}`);
+}
+
+const missingPeers = await findMissingPeers(root);
+if (missingPeers.length > 0) {
+  throw new Error(`offline package is missing required peer dependencies: ${missingPeers.join(", ")}`);
 }
 
 console.log(`verified ${manifest.name}@${manifest.version}`);

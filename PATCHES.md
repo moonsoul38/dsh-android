@@ -18,5 +18,13 @@ The release package is generated from the published `@deepseek-ai/dsh` npm packa
    Older upstream launchers include a Cordis HMR path that requires Node's `--expose-internals`, which cannot be passed through `NODE_OPTIONS`. The patch guards that optional watcher when it is present; newer upstream launchers that no longer ship the patch-file watcher are accepted without this compatibility patch.
 8. **session publication without hard links**
    Android application sandboxes reject `link(2)` with `EACCES`. Initial JSONL session publication uses same-directory `rename(2)` on Android and retains hard-link publication on other POSIX platforms.
+9. **Node-API require-builtin addon**
+   `node-addon-require-builtin` publishes prebuilds for darwin, linux-gnu/musl and win32, but not android-arm64. The build compiles its Node-API backend from the pinned `dsh-node-addon-require-builtin` source (`a58d3599a2e551d7d706d1ff796c9fd4bbaff63c`, N-API 9, `NARB_PRODUCT=require-builtin`) with the Android NDK and installs it at `node_modules/node-addon-require-builtin/build/napi/napi-v9-android-arm64/require_builtin.node`. The package manifest is widened so the local build survives bundling.
+10. **Android flock binding**
+   `@deepseek-ai/node-addon-system` only enables its `flock` module on Linux and Darwin. The build compiles its bundled `src/flock.c` for Android arm64 into `node_modules/@deepseek-ai/node-addon-system-android-arm64/bin/system.node` with a matching `package.json`, and `lib/flock.js` is patched to accept `android`. This fixes session locking reporting `flock is not supported on android-arm64`.
+11. **Complete peer-dependency tree**
+   npm may omit required peer dependencies depending on its version/flags, making boot fail with `Cannot find package` for packages such as `@deepseek-ai/dsh-llm-deepseek`, `@deepseek-ai/dsh-bash-local` and `@deepseek-ai/dsh-session-query`. The build scans for missing non-optional peers and installs them; the verifier refuses a package with any missing peer.
+12. **Offline package verification**
+   `verify-package.mjs` checks the required native addon files and that they are AArch64 ELF objects, checks the flock/Android patch marker, checks the peer tree is complete, and the build asserts that every native addon is present in the final tarball.
 
 Every source replacement is guarded by an exact one-match assertion. An upstream refactor therefore fails the workflow for review instead of silently producing an unpatched release.

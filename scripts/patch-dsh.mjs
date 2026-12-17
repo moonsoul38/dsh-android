@@ -172,3 +172,20 @@ await replaceOnce(
   "\t\t\tif (process.platform === \"android\") await rename(tmp, finalPath);\n\t\t\telse await link(tmp, finalPath);",
   "session persistence: publish with rename on Android",
 );
+
+await replaceOnce(
+  "node_modules/@deepseek-ai/node-addon-system/lib/flock.js",
+  "if (platform !== 'linux' && platform !== 'darwin') {",
+  "if (platform !== 'linux' && platform !== 'darwin' && platform !== 'android') {",
+  "system addon: allow flock on Android",
+);
+
+const requireBuiltinManifestPath = "node_modules/node-addon-require-builtin/package.json";
+const requireBuiltinManifestFilename = join(root, requireBuiltinManifestPath);
+const requireBuiltinManifest = JSON.parse(await readFile(requireBuiltinManifestFilename, "utf8"));
+const requireBuiltinFiles = Array.isArray(requireBuiltinManifest.files) ? requireBuiltinManifest.files : [];
+if (!requireBuiltinFiles.includes("build/")) {
+  requireBuiltinManifest.files = [...requireBuiltinFiles, "build/"];
+  await writeFile(requireBuiltinManifestFilename, `${JSON.stringify(requireBuiltinManifest, null, 2)}\n`);
+  console.log("patched: require-builtin: include local Android build in package");
+}
