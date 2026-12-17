@@ -25,6 +25,6 @@ The release package is generated from the published `@deepseek-ai/dsh` npm packa
 11. **Complete peer-dependency tree**
    npm may omit required peer dependencies depending on its version/flags, making boot fail with `Cannot find package` for packages such as `@deepseek-ai/dsh-llm-deepseek`, `@deepseek-ai/dsh-bash-local` and `@deepseek-ai/dsh-session-query`. The build scans for missing non-optional peers and installs them; the verifier refuses a package with any missing peer.
 12. **Offline package verification**
-   `verify-package.mjs` checks the required native addon files and that they are AArch64 ELF objects, checks the flock/Android patch marker, checks the peer tree is complete, and the build asserts that every native addon is present in the final tarball.
+   `verify-package.mjs` checks the required native addon files and that they are AArch64 ELF objects, checks the flock/Android patch marker, checks the peer tree is complete, and the build asserts that every native addon is present in the final tarball. The tarball is packed directly with `tar` (without node-pty build leftovers) because `npm pack` dropped auto-installed peer dependencies; the build rejects hard links because Android app storage cannot extract them.
 
 Every source replacement is guarded by an exact one-match assertion. An upstream refactor therefore fails the workflow for review instead of silently producing an unpatched release.
