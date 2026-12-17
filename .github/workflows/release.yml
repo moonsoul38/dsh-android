@@ -5,10 +5,6 @@ on:
   push:
     branches:
       - main
-    paths:
-      - .github/workflows/release.yml
-      - scripts/**
-      - PATCHES.md
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:
