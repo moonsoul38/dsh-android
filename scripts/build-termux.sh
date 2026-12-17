@@ -54,7 +54,8 @@ fi
 ESBUILD_VERSION="$(npm view @esbuild/android-arm64 version)"
 SHARP_VERSION="$(find_lock_version sharp)"
 mkdir -p "$BUILD_ROOT/tools"
-(cd "$BUILD_ROOT/tools" && npm install --ignore-scripts "node-gyp@12.4.0" "node-addon-api@8.9.0")
+npm install --prefix "$BUILD_ROOT/tools" --ignore-scripts "node-gyp@12.4.0" "node-addon-api@8.9.0"
+test -f "$BUILD_ROOT/tools/node_modules/node-addon-api/napi.h"
 (cd "$BUILD_ROOT" && npm install --ignore-scripts --no-save --force --os=android --cpu=arm64 \
   "esbuild@$ESBUILD_VERSION" \
   "sharp@$SHARP_VERSION" \
