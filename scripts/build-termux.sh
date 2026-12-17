@@ -208,8 +208,25 @@ file "$KOFFI/build/koffi/android_arm64/koffi.node" | grep -F "ARM aarch64"
 file "$NARB_OUT/require_builtin.node" | grep -F "ARM aarch64"
 file "$SYSTEM_PKG/bin/system.node" | grep -F "ARM aarch64"
 
-(cd "$PACKAGE_DIR" && npm pack --pack-destination "$OUTPUT_DIR")
+# npm pack drops some auto-installed peer dependencies when bundling this tree.
+# Pack the prepared directory directly so every dependency in the manifest is
+# present in the tarball.
+(cd "$BUILD_ROOT" && tar --sort=name --mtime='UTC 2020-01-01' --owner=0 --group=0 --numeric-owner \
+  --exclude='*/.bin' --exclude='*/.package-lock.json' \
+  -czf "$OUTPUT_DIR/dsh-termux-${TERMUX_VERSION}.tgz" package)
 tar -tzf "$OUTPUT_DIR/dsh-termux-${TERMUX_VERSION}.tgz" > "$BUILD_ROOT/tarball-files.txt"
+node - "$PACKAGE_DIR/package.json" "$BUILD_ROOT/tarball-files.txt" <<'NODE'
+const fs = require("node:fs");
+const manifest = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const files = new Set(fs.readFileSync(process.argv[3], "utf8").split("\n"));
+const missing = Object.keys(manifest.dependencies).filter(
+  (name) => !files.has(`package/node_modules/${name}/package.json`),
+);
+if (missing.length > 0) {
+  console.error(`tarball is missing bundled dependencies: ${missing.join(", ")}`);
+  process.exit(1);
+}
+NODE
 for expected in \
   "package/node_modules/node-pty/prebuilds/android-arm64/pty.node" \
   "package/node_modules/koffi/build/koffi/android_arm64/koffi.node" \

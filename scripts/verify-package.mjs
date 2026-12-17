@@ -14,6 +14,18 @@ if (manifest.name !== "dsh-termux" || manifest.version !== expectedVersion) {
   throw new Error(`unexpected package identity ${manifest.name}@${manifest.version}`);
 }
 
+const missingDependencies = [];
+for (const dependency of Object.keys(manifest.dependencies ?? {})) {
+  try {
+    await access(join(root, "node_modules", dependency, "package.json"));
+  } catch {
+    missingDependencies.push(dependency);
+  }
+}
+if (missingDependencies.length > 0) {
+  throw new Error(`offline package is missing bundled dependencies: ${missingDependencies.join(", ")}`);
+}
+
 const required = [
   "lib/bin.js",
   "node_modules/node-pty/prebuilds/android-arm64/pty.node",
