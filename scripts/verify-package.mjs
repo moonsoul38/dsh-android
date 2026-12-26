@@ -80,10 +80,18 @@ const checks = [
   [join("node_modules", "koffi", "src", "koffi", "CMakeLists.txt"), "--unresolved-symbols=ignore-all"],
   [join("node_modules", "@deepseek-ai", "dsh-session-persistence-jsonl", "lib", "index.js"), "process.platform === \"android\""],
   [join("node_modules", "@deepseek-ai", "node-addon-system", "lib", "flock.js"), "platform !== 'android'"],
+  [join("node_modules", "@deepseek-ai", "dsh-host-authentication-token", "lib", "index.js"), "HttpOnly; SameSite=Lax"],
+  [join("node_modules", "@deepseek-ai", "dsh-client-remote-connection", "lib", "index.js"), "HttpOnly; SameSite=Lax"],
 ];
 for (const [relativePath, needle] of checks) {
   const source = await readFile(join(root, relativePath), "utf8");
   if (!source.includes(needle)) throw new Error(`missing patch marker in ${relativePath}`);
+  if (
+    (relativePath.includes("host-authentication-token") || relativePath.includes("client-remote-connection")) &&
+    source.includes("HttpOnly; SameSite=Strict")
+  ) {
+    throw new Error(`stale SameSite=Strict cookie attribute in ${relativePath}`);
+  }
 }
 if (profileSource.includes("watchUserPatches(ctx") && !profileSource.includes("process.execArgv.includes(\"--expose-internals\")")) {
   throw new Error(`missing HMR startup guard in lib/${profileFiles[0]}`);

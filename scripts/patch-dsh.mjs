@@ -173,6 +173,32 @@ await replaceOnce(
   "session persistence: publish with rename on Android",
 );
 
+const sameSiteCookieFiles = [
+  ["node_modules/@deepseek-ai/dsh-host-authentication-token/lib/index.js", "host authentication token"],
+  ["node_modules/@deepseek-ai/dsh-client-remote-connection/lib/index.js", "remote connection"],
+];
+for (const [relativePath, label] of sameSiteCookieFiles) {
+  const filename = join(root, relativePath);
+  let source;
+  try {
+    source = await readFile(filename, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") continue;
+    throw error;
+  }
+  const strictMarker = "HttpOnly; SameSite=Strict";
+  const laxMarker = "HttpOnly; SameSite=Lax";
+  const strictCount = source.split(strictMarker).length - 1;
+  if (strictCount === 1) {
+    await writeFile(filename, source.replace(strictMarker, laxMarker));
+    console.log(`patched: ${label}: use SameSite=Lax for Android intent logins`);
+  } else if (strictCount === 0 && source.includes(laxMarker)) {
+    console.log(`skipped: ${label}: cookie is already SameSite=Lax`);
+  } else {
+    throw new Error(`${label}: expected one SameSite=Strict cookie attribute in ${relativePath}, found ${strictCount}`);
+  }
+}
+
 await replaceOnce(
   "node_modules/@deepseek-ai/node-addon-system/lib/flock.js",
   "if (platform !== 'linux' && platform !== 'darwin') {",
