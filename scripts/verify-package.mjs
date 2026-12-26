@@ -82,6 +82,8 @@ const checks = [
   [join("node_modules", "@deepseek-ai", "node-addon-system", "lib", "flock.js"), "platform !== 'android'"],
   [join("node_modules", "@deepseek-ai", "dsh-host-authentication-token", "lib", "index.js"), "HttpOnly; SameSite=Lax"],
   [join("node_modules", "@deepseek-ai", "dsh-client-remote-connection", "lib", "index.js"), "HttpOnly; SameSite=Lax"],
+  [join("node_modules", "@deepseek-ai", "dsh-attachment-local", "lib", "index.js"), "dsh-termux-android-durable-walk"],
+  [join("node_modules", "@deepseek-ai", "dsh-attachment-local", "lib", "index.js"), "dsh-termux-android-link-fallback"],
 ];
 for (const [relativePath, needle] of checks) {
   const source = await readFile(join(root, relativePath), "utf8");

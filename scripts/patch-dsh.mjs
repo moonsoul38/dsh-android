@@ -173,6 +173,128 @@ await replaceOnce(
   "session persistence: publish with rename on Android",
 );
 
+const attachmentLocalPath = "node_modules/@deepseek-ai/dsh-attachment-local/lib/index.js";
+await replaceOnce(
+  attachmentLocalPath,
+  `async function syncDirectory(path) {
+	/* v8 ignore next -- Windows cannot open directory handles; NTFS metadata journaling owns entry durability there. */
+	if (process.platform === "win32") return;
+	/* v8 ignore start -- Windows cannot exercise directory fsync; POSIX behavior tests enforce this peer. */
+	const handle = await open(path, constants.O_RDONLY);
+	try {
+		await handle.sync();
+	} finally {
+		await handle.close();
+	}
+	/* v8 ignore stop */
+}`,
+  `async function syncDirectory(path) {
+	/* v8 ignore next -- Windows cannot open directory handles; NTFS metadata journaling owns entry durability there. */
+	if (process.platform === "win32") return;
+	/* v8 ignore start -- Windows cannot exercise directory fsync; POSIX behavior tests enforce this peer. */
+	let handle;
+	try {
+		handle = await open(path, constants.O_RDONLY);
+	} catch (error) {
+		// dsh-termux-android-durable-walk: Android app UIDs cannot open execute-only
+		// ancestors such as /data/data, /data or /; treat an unreadable ancestor as
+		// the durability boundary instead of failing attachment publication.
+		const code = error instanceof Error && "code" in error ? error.code : void 0;
+		if (code === "EACCES" || code === "EPERM") return;
+		throw error;
+	}
+	try {
+		await handle.sync();
+	} finally {
+		await handle.close();
+	}
+	/* v8 ignore stop */
+}`,
+  "attachment-local: treat unreadable ancestors as durability boundary",
+);
+
+await replaceOnce(
+  attachmentLocalPath,
+  `async function publishStagedObject(root, target, staged) {
+	const parent = dirname(target);
+	try {
+		await ensureDurableDirectory(parent, staged.boundary);
+		try {
+			await link(staged.path, target);
+		} catch (error) {
+			/* v8 ignore next -- Private same-filesystem directories make EEXIST the only recoverable link race. */
+			if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+			if (await digestFile(target) !== staged.sha256) throw new AttachmentError("Stored attachment failed integrity verification.", "ATTACHMENT_CORRUPT");
+		}
+		await unlink(staged.path);
+		await chmod(target, 256);`,
+  `async function publishStagedObject(root, target, staged) {
+	const parent = dirname(target);
+	try {
+		await ensureDurableDirectory(parent, staged.boundary);
+		let renamed = false;
+		try {
+			await link(staged.path, target);
+		} catch (error) {
+			const code = error instanceof Error && "code" in error ? error.code : void 0;
+			// dsh-termux-android-link-fallback: Android SELinux denies link(2) in app
+			// storage (EACCES); publish the staged object with same-directory rename.
+			if (code === "EACCES" || code === "EPERM" || code === "ENOTSUP" || code === "EOPNOTSUPP") {
+				await rename(staged.path, target);
+				renamed = true;
+			} else {
+				/* v8 ignore next -- Private same-filesystem directories make EEXIST the only recoverable link race. */
+				if (code !== "EEXIST") throw error;
+				if (await digestFile(target) !== staged.sha256) throw new AttachmentError("Stored attachment failed integrity verification.", "ATTACHMENT_CORRUPT");
+			}
+		}
+		if (!renamed) await unlink(staged.path);
+		await chmod(target, 256);`,
+  "attachment-local: rename fallback when link is denied",
+);
+
+await replaceOnce(
+  attachmentLocalPath,
+  `async function publishImmutableAlias(root, source, target, sha256) {
+	const parent = dirname(target);
+	try {
+		await ensureDurableDirectory(parent, await ensureDurableHome(dirname(dirname(resolve(root)))));
+		try {
+			await link(source, target);
+		} catch (error) {
+			/* v8 ignore next -- Private same-filesystem directories make EEXIST the only recoverable link race. */
+			if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+			if (await digestFile(target) !== sha256) throw new AttachmentError("Stored attachment failed integrity verification.", "ATTACHMENT_CORRUPT");
+		}
+		await chmod(target, 256);`,
+  `async function publishImmutableAlias(root, source, target, sha256) {
+	const parent = dirname(target);
+	try {
+		await ensureDurableDirectory(parent, await ensureDurableHome(dirname(dirname(resolve(root)))));
+		try {
+			await link(source, target);
+		} catch (error) {
+			const code = error instanceof Error && "code" in error ? error.code : void 0;
+			// dsh-termux-android-link-fallback: Android denies link(2) in app storage;
+			// copy the immutable object into a new exclusive alias file instead.
+			if (code === "EACCES" || code === "EPERM" || code === "ENOTSUP" || code === "EOPNOTSUPP") {
+				try {
+					await writeFile(target, await readFile(source), { flag: "wx" });
+				} catch (writeError) {
+					const writeCode = writeError instanceof Error && "code" in writeError ? writeError.code : void 0;
+					if (writeCode !== "EEXIST") throw writeError;
+					if (await digestFile(target) !== sha256) throw new AttachmentError("Stored attachment failed integrity verification.", "ATTACHMENT_CORRUPT");
+				}
+			} else {
+				/* v8 ignore next -- Private same-filesystem directories make EEXIST the only recoverable link race. */
+				if (code !== "EEXIST") throw error;
+				if (await digestFile(target) !== sha256) throw new AttachmentError("Stored attachment failed integrity verification.", "ATTACHMENT_CORRUPT");
+			}
+		}
+		await chmod(target, 256);`,
+  "attachment-local: exclusive copy fallback for alias when link is denied",
+);
+
 const sameSiteCookieFiles = [
   ["node_modules/@deepseek-ai/dsh-host-authentication-token/lib/index.js", "host authentication token"],
   ["node_modules/@deepseek-ai/dsh-client-remote-connection/lib/index.js", "remote connection"],
