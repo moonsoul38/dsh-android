@@ -84,6 +84,11 @@ const checks = [
   [join("node_modules", "@deepseek-ai", "dsh-client-remote-connection", "lib", "index.js"), "HttpOnly; SameSite=Lax"],
   [join("node_modules", "@deepseek-ai", "dsh-attachment-local", "lib", "index.js"), "dsh-termux-android-durable-walk"],
   [join("node_modules", "@deepseek-ai", "dsh-attachment-local", "lib", "index.js"), "dsh-termux-android-link-fallback"],
+  [join("node_modules", "@deepseek-ai", "dsh-system-prompt", "lib", "index.js"), "termux:environment"],
+  [join("node_modules", "@deepseek-ai", "dsh-system-prompt", "lib", "index.js"), "termux-environment.md"],
+  [join("node_modules", "@deepseek-ai", "dsh-system-prompt", "lib", "index.js"), "loadTermuxEnvironment"],
+  [join("node_modules", "@deepseek-ai", "dsh-agent-preset-registry", "lib", "index.js"), "normalizeAgentPresetId"],
+  [join("node_modules", "@deepseek-ai", "dsh-agent-preset-registry", "lib", "index.js"), "LEGACY_AGENT_PRESET_IDS"],
 ];
 for (const [relativePath, needle] of checks) {
   const source = await readFile(join(root, relativePath), "utf8");

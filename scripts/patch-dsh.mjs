@@ -7,6 +7,7 @@ const root = process.argv[2];
 if (!root) {
   throw new Error("usage: patch-dsh.mjs <dsh-package-directory>");
 }
+const termuxEnvironmentDefault = (await readFile(new URL("./termux-environment.default.md", import.meta.url), "utf8")).trim();
 
 async function replaceOnce(relativePath, before, after, label) {
   const filename = join(root, relativePath);
@@ -293,6 +294,154 @@ await replaceOnce(
 		}
 		await chmod(target, 256);`,
   "attachment-local: exclusive copy fallback for alias when link is denied",
+);
+
+const systemPromptPath = "node_modules/@deepseek-ai/dsh-system-prompt/lib/index.js";
+await replaceOnce(
+  systemPromptPath,
+  `import { Service } from "@deepseek-ai/cordis";
+import z from "@deepseek-ai/schemastery";`,
+  `import { Service } from "@deepseek-ai/cordis";
+import * as nodeFs from "node:fs";
+import * as nodeOs from "node:os";
+import * as nodePath from "node:path";
+import z from "@deepseek-ai/schemastery";`,
+  "system prompt: add Termux environment imports",
+);
+await replaceOnce(
+  systemPromptPath,
+  `import { z as z$1 } from "zod";
+//#region lib/types/admission.js`,
+  `import { z as z$1 } from "zod";
+// dsh-termux: always inject the Termux environment prompt into every preset.
+const TERMUX_ENVIRONMENT_FILENAME = "termux-environment.md";
+const TERMUX_ENVIRONMENT_DEFAULT = ${JSON.stringify(termuxEnvironmentDefault)};
+function termuxEnvironmentPath() {
+	const configured = process.env.DSH_HOME;
+	const dshHome = typeof configured === "string" && configured.trim().length > 0 ? nodePath.resolve(configured.trim()) : nodePath.join(nodeOs.homedir(), ".dsh");
+	return nodePath.join(dshHome, TERMUX_ENVIRONMENT_FILENAME);
+}
+function loadTermuxEnvironment() {
+	const filename = termuxEnvironmentPath();
+	try {
+		return nodeFs.readFileSync(filename, "utf8").trim();
+	} catch (error) {
+		const code = error instanceof Error && "code" in error ? error.code : void 0;
+		if (code !== "ENOENT") return TERMUX_ENVIRONMENT_DEFAULT;
+	}
+	try {
+		nodeFs.mkdirSync(nodePath.dirname(filename), { recursive: true });
+		nodeFs.writeFileSync(filename, TERMUX_ENVIRONMENT_DEFAULT + "\\n", { mode: 384 });
+	} catch {}
+	return TERMUX_ENVIRONMENT_DEFAULT;
+}
+//#region lib/types/admission.js`,
+  "system prompt: add Termux environment loader",
+);
+await replaceOnce(
+  systemPromptPath,
+  `		if (!(config.includeRuntimeContext ?? true)) this.suppressRuntimeContext();
+	}
+	async [Service.init]() {`,
+  `		if (!(config.includeRuntimeContext ?? true)) this.suppressRuntimeContext();
+		const termuxPolicyOrder = this.getSectionOrder("PLAN_POLICY");
+		const termuxToolOrder = this.getSectionOrder("TOOL_BASH");
+		this.section({
+			name: "termux:environment",
+			order: Number.isFinite(termuxPolicyOrder) && Number.isFinite(termuxToolOrder) && termuxToolOrder > termuxPolicyOrder ? termuxPolicyOrder + (termuxToolOrder - termuxPolicyOrder) / 2 : 750,
+			text: () => loadTermuxEnvironment(),
+			interpolate: false
+		});
+	}
+	async [Service.init]() {`,
+  "system prompt: register Termux environment section globally",
+);
+
+const agentPresetRegistryPath = "node_modules/@deepseek-ai/dsh-agent-preset-registry/lib/index.js";
+await replaceOnce(
+  agentPresetRegistryPath,
+  `const agentPresetSchema = z$1.union([z$1.string(), z$1.null()]);
+/** Current Session preset, initialized from its header and advanced by selection events. */
+const agentPresetProjectionDefinition = {
+	key: "agentPreset",
+	stateSchema: agentPresetSchema,
+	init: (header) => header.agentPreset ?? null,
+	apply: (state, event) => event.type === "agent-preset/selected" ? event.data.agentPreset : state,
+	wire: {
+		viewSchema: agentPresetSchema,
+		view: (state) => state
+	},
+	stateVersion: 1
+};`,
+  `// dsh-termux: old local Termux preset ids are retired; map them to shipped presets.
+const LEGACY_AGENT_PRESET_IDS = { termux: "standard", "termux-cordis": "cordis" };
+function normalizeAgentPresetId(id) {
+	return typeof id === "string" && Object.hasOwn(LEGACY_AGENT_PRESET_IDS, id) ? LEGACY_AGENT_PRESET_IDS[id] : id;
+}
+const agentPresetSchema = z$1.union([z$1.string(), z$1.null()]);
+/** Current Session preset, initialized from its header and advanced by selection events. */
+const agentPresetProjectionDefinition = {
+	key: "agentPreset",
+	stateSchema: agentPresetSchema,
+	init: (header) => normalizeAgentPresetId(header.agentPreset ?? null),
+	apply: (state, event) => event.type === "agent-preset/selected" ? normalizeAgentPresetId(event.data.agentPreset) : state,
+	wire: {
+		viewSchema: agentPresetSchema,
+		view: (state) => normalizeAgentPresetId(state)
+	},
+	stateVersion: 1
+};`,
+  "agent-preset-registry: normalize legacy Termux preset projection",
+);
+await replaceOnce(
+  agentPresetRegistryPath,
+  `				if (event.type === "agent-preset/selected") ctx.emit("agent-preset/selected", session.id, event.data.agentPreset);`,
+  `				if (event.type === "agent-preset/selected") ctx.emit("agent-preset/selected", session.id, normalizeAgentPresetId(event.data.agentPreset));`,
+  "agent-preset-registry: normalize legacy Termux selection event",
+);
+await replaceOnce(
+  agentPresetRegistryPath,
+  `		get defaultId() {
+			return this.config.selectedDefault.get() ?? this.config.default;
+		}
+		/** The requested preset, or the default for a caller that names none. */
+		requested(id) {
+			const wanted = id ?? this.defaultId;`,
+  `		get defaultId() {
+			return normalizeAgentPresetId(this.config.selectedDefault.get() ?? this.config.default);
+		}
+		/** The requested preset, or the default for a caller that names none. */
+		requested(id) {
+			const wanted = normalizeAgentPresetId(id ?? this.defaultId);`,
+  "agent-preset-registry: normalize requested/default preset ids",
+);
+await replaceOnce(
+  agentPresetRegistryPath,
+  `		presetForSession(session) {
+			return this.agentPresetProjectionHandle.stateOf(session);
+		}`,
+  `		presetForSession(session) {
+			return normalizeAgentPresetId(this.agentPresetProjectionHandle.stateOf(session));
+		}`,
+  "agent-preset-registry: normalize session preset lookup",
+);
+await replaceOnce(
+  agentPresetRegistryPath,
+  `		readDocument(agentPreset) {
+			const record = this.definitions.get(agentPreset);`,
+  `		readDocument(agentPreset) {
+			agentPreset = normalizeAgentPresetId(agentPreset);
+			const record = this.definitions.get(agentPreset);`,
+  "agent-preset-registry: normalize preset document id",
+);
+await replaceOnce(
+  agentPresetRegistryPath,
+  `		async select(agent, agentPreset) {
+			const turn = (this.switches.get(agent.id) ?? Promise.resolve()).then(async () => {`,
+  `		async select(agent, agentPreset) {
+			agentPreset = normalizeAgentPresetId(agentPreset);
+			const turn = (this.switches.get(agent.id) ?? Promise.resolve()).then(async () => {`,
+  "agent-preset-registry: normalize selected preset id",
 );
 
 const sameSiteCookieFiles = [
